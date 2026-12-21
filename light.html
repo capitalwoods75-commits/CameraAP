@@ -26,8 +26,8 @@ input[type=range]{width:100%}
 <main>
 <h1>📄 A4スキャン 軽量版</h1>
 <section id="home">
-<button class="btn pri" id="camBtn" hidden>📹 アプリ内カメラで撮影</button>
-<label class="btn pri">📷 撮影<input id="cap" type="file" accept="image/*" capture="environment" hidden></label>
+<button class="btn pri" id="camBtn">📷 撮影（速い）</button>
+<label class="btn">📷 標準カメラで撮影（高画質）<input id="cap" type="file" accept="image/*" capture="environment" hidden></label>
 <label class="btn">🖼 写真から選ぶ<input type="file" accept="image/*" hidden></label>
 <p id="msg" style="color:#d33;font-weight:600"></p>
 <p style="font-size:16px;line-height:1.7">① 「撮影」を押してA4を撮る<br>② 青い枠を紙の四隅に合わせる<br>③ 「プレビュー」→「JPEGで保存」<br>保存した画像は「ダウンロード」フォルダに入ります。</p>
@@ -61,16 +61,12 @@ async function loadFile(f){
   $('#busy').hidden=false;
   try{
     raw=null;G=null;jb=null;IMG=null;src=null;out.width=out.height=1;
-    const url=URL.createObjectURL(f),im=new Image();im.src=url;
-    await new Promise((res,rej)=>{im.onload=res;im.onerror=rej});
-    const nw=im.naturalWidth,nh=im.naturalHeight,sc=Math.min(1,1600/Math.max(nw,nh));
-    sw=Math.round(nw*sc);sh=Math.round(nh*sc);
+    let bm;
+    try{bm=await createImageBitmap(f,{resizeWidth:1600,resizeQuality:'medium'})}catch(e){bm=await createImageBitmap(f)}
+    const sc=Math.min(1,1600/Math.max(bm.width,bm.height));
+    sw=Math.round(bm.width*sc);sh=Math.round(bm.height*sc);
     src=document.createElement('canvas');src.width=sw;src.height=sh;
-    let done=false;
-    try{const bm=await createImageBitmap(f,{resizeWidth:sw,resizeHeight:sh,resizeQuality:'medium'});
-      if(Math.abs(bm.width/bm.height-sw/sh)<.05){src.getContext('2d').drawImage(bm,0,0,sw,sh);done=true}bm.close()}catch(e){}
-    if(!done){await im.decode();src.getContext('2d').drawImage(im,0,0,sw,sh)}
-    im.src='';URL.revokeObjectURL(url);
+    src.getContext('2d').drawImage(bm,0,0,sw,sh);bm.close();
     quad=detect();rot=0;show('ed');drawEd();
   }catch(err){$('#msg').textContent='画像を読み込めませんでした'}
   $('#busy').hidden=true;
@@ -78,9 +74,9 @@ async function loadFile(f){
 let stream;
 $('#camBtn').onclick=async()=>{
   try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}},audio:false});
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:2048},height:{ideal:1536}},audio:false});
     const v=$('#vid');v.srcObject=stream;await v.play();$('#cam').hidden=false;
-  }catch(e){$('#msg').textContent='このページではカメラが許可されていません（'+e.name+'）。スマホのカメラアプリで撮影し、「写真から選ぶ」で読み込んでください。'}
+  }catch(e){$('#msg').textContent='このページではカメラが許可されていません（'+e.name+'）。下の「標準カメラで撮影」を使ってください。'}
 };
 const stopCam=()=>{stream&&stream.getTracks().forEach(t=>t.stop());$('#cam').hidden=true};
 $('#camX').onclick=stopCam;
@@ -129,7 +125,7 @@ $('#cv').onpointerdown=e=>{const p=cvp(e);let bd=45/k;drag=-1;
 $('#cv').onpointermove=e=>{if(drag<0)return;const p=cvp(e);
   quad[drag]=[Math.max(0,Math.min(sw,p[0])),Math.max(0,Math.min(sh,p[1]))];drawEd()};
 $('#cv').onpointerup=()=>drag=-1;
-$('#retake').onclick=()=>show('home');$('#again').onclick=()=>{show('home');$('#cap').click()};
+$('#retake').onclick=()=>show('home');$('#again').onclick=()=>{show('home');$('#camBtn').click()};
 $('#back').onclick=()=>{show('ed');drawEd()};
 $('#go').onclick=()=>{rot=0;show('pv');busy(()=>{warp();enh()})};
 $('#rot').onclick=()=>{rot=(rot+1)%4;busy(()=>{warp();enh()})};
