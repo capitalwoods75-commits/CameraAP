@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<title>A4スキャン</title>
+<meta name="theme-color" content="#0a6cff">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#fff;--fg:#1a1a1a;--mut:#666;--card:#eee;--acc:#0a6cff;--accfg:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#111;--fg:#f0f0f0;--mut:#999;--card:#2a2a2a;--acc:#4c9aff;--accfg:#000}}
+:root[data-theme="dark"]{--bg:#111;--fg:#f0f0f0;--mut:#999;--card:#2a2a2a;--acc:#4c9aff;--accfg:#000}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif}
+main{padding:12px;max-width:640px;margin:0 auto}
+h1{font-size:18px;margin:4px 0 12px}
+p{color:var(--mut);font-size:14px;margin:6px 0}
+.btn{display:block;width:100%;padding:16px;margin:8px 0;border:0;border-radius:12px;background:var(--card);color:var(--fg);font-size:17px;text-align:center}
+.btn.pri{background:var(--acc);color:var(--accfg);font-weight:600}
+.row{display:flex;gap:8px}.row .btn{flex:1}
+canvas{display:block;margin:0 auto;touch-action:none;max-width:100%}
+#stk{position:sticky;top:0;z-index:2;background:var(--bg);padding:4px 0}
+#host{height:48vh;overflow:auto;border:1px solid var(--card);background:var(--card)}
+#host canvas{max-width:none;touch-action:auto}
+#zb .btn{padding:8px;margin:4px 0;font-size:15px}
+label.s{display:block;margin:10px 0 0;font-size:14px}
+input[type=range]{width:100%}
+[hidden]{display:none!important}
+#busy,#ov{position:fixed;inset:0;background:rgba(0,0,0,.75);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:9;text-align:center;padding:16px}
+#ov img{max-width:100%;max-height:70%}
+</style></head><body>
+<main>
+<h1>📄 A4スキャン</h1>
+<section id="home">
+<button class="btn pri" id="camBtn" hidden>📹 アプリ内カメラで撮影</button>
+<label class="btn pri">📷 撮影<input id="cap" type="file" accept="image/*" capture="environment" hidden></label>
+<label class="btn">🖼 写真から選ぶ<input type="file" accept="image/*" hidden></label>
+<p id="msg" style="color:#d33;font-weight:600"></p>
+<p style="font-size:16px;line-height:1.7">① 「撮影」を押してA4を撮る<br>② 青い枠を紙の四隅に合わせる<br>③ 「プレビュー」→「JPEGで保存」<br>保存した画像は「ダウンロード」フォルダに入ります。</p>
+</section>
+<section id="ed" hidden>
+<p>四隅の丸をドラッグして紙の外周に合わせてください。</p>
+<canvas id="cv"></canvas>
+<div class="row"><button class="btn" id="retake">撮り直し</button><button class="btn pri" id="go">プレビュー ▶</button></div>
+</section>
+<section id="pv" hidden>
+<div id="stk"><div id="host"></div><div class="row" id="zb"><button class="btn pri" data-z="fit">全体</button><button class="btn" data-z="1">等倍</button><button class="btn" data-z="2">2倍</button></div></div>
+<label class="s">外周を内側にトリミング：<b id="iv">0</b>%<input id="inset" type="range" min="0" max="6" step="0.5" value="0"></label>
+<label class="s">白さ<input id="white" type="range" min="0" max="100" value="55"></label>
+<label class="s">文字の濃さ<input id="dark" type="range" min="20" max="300" value="45"></label>
+<label class="s">エッジ強調<input id="sharp" type="range" min="0" max="300" value="0"></label>
+<div class="row"><button class="btn" id="rot">⟳ 回転</button><button class="btn" id="back">四隅を調整</button></div>
+<button class="btn pri" id="save">💾 JPEGで保存</button>
+<button class="btn" id="again">📷 次を撮影</button>
+</section>
+</main>
+<div id="cam" hidden style="position:fixed;inset:0;background:#000;z-index:8;display:flex;flex-direction:column"><video id="vid" playsinline muted style="flex:1;min-height:0;width:100%;object-fit:contain"></video><div class="row" style="padding:12px"><button class="btn" id="camX">キャンセル</button><button class="btn pri" id="shot">● 撮影</button></div></div>
+<div id="busy" hidden>処理中…</div>
+<div id="ov" hidden><p style="color:#fff">画像を長押しして「写真に保存」(または「画像をダウンロード」)を選んでください。</p><img id="fin" alt=""><button class="btn" id="cls" style="max-width:300px">閉じる</button></div>
+<script>
+const $=s=>document.querySelector(s);
+let src,sw,sh,quad,rot=0,k=1,drag=-1,raw,W,H,G,gx,gy,IMG=null,out=document.createElement('canvas');
+const show=n=>{for(const i of['home','ed','pv'])$('#'+i).hidden=i!==n};
+const busy=(f)=>{$('#busy').hidden=false;setTimeout(()=>{try{f()}finally{$('#busy').hidden=true}},30)};
+
+for(const i of document.querySelectorAll('input[type=file]'))i.onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)loadFile(f)};
+async function loadFile(f){
+  $('#busy').hidden=false;
+  try{
+    raw=null;G=null;jb=null;IMG=null;src=null;out.width=out.height=1;
+    const url=URL.createObjectURL(f),im=new Image();im.src=url;
+    await new Promise((res,rej)=>{im.onload=res;im.onerror=rej});
+    const nw=im.naturalWidth,nh=im.naturalHeight,sc=Math.min(1,2560/Math.max(nw,nh));
+    sw=Math.round(nw*sc);sh=Math.round(nh*sc);
+    src=document.createElement('canvas');src.width=sw;src.height=sh;
+    let done=false;
+    try{const bm=await createImageBitmap(f,{resizeWidth:sw,resizeHeight:sh,resizeQuality:'medium'});
+      if(Math.abs(bm.width/bm.height-sw/sh)<.05){src.getContext('2d').drawImage(bm,0,0,sw,sh);done=true}bm.close()}catch(e){}
+    if(!done){await im.decode();src.getContext('2d').drawImage(im,0,0,sw,sh)}
+    im.src='';URL.revokeObjectURL(url);
+    quad=detect();rot=0;show('ed');drawEd();
+  }catch(err){$('#msg').textContent='画像を読み込めませんでした'}
+  $('#busy').hidden=true;
+}
+let stream;
+$('#camBtn').onclick=async()=>{
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}},audio:false});
+    const v=$('#vid');v.srcObject=stream;await v.play();$('#cam').hidden=false;
+  }catch(e){$('#msg').textContent='このページではカメラが許可されていません（'+e.name+'）。スマホのカメラアプリで撮影し、「写真から選ぶ」で読み込んでください。'}
+};
+const stopCam=()=>{stream&&stream.getTracks().forEach(t=>t.stop());$('#cam').hidden=true};
+$('#camX').onclick=stopCam;
+$('#shot').onclick=()=>{const v=$('#vid'),c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);stopCam();c.toBlob(b=>loadFile(new File([b],'cam.jpg',{type:'image/jpeg'})),'image/jpeg',.95)};
+
+function detect(){
+  const s=Math.min(1,320/Math.max(sw,sh)),w=Math.round(sw*s),h=Math.round(sh*s);
+  const c=document.createElement('canvas');c.width=w;c.height=h;
+  const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(src,0,0,w,h);
+  const d=x.getImageData(0,0,w,h).data,n=w*h,g=new Uint8Array(n),hist=new Array(256).fill(0);
+  for(let i=0;i<n;i++){g[i]=(d[4*i]*77+d[4*i+1]*150+d[4*i+2]*29)>>8;hist[g[i]]++}
+  let sum=0;for(let t=0;t<256;t++)sum+=t*hist[t];
+  let sB=0,wB=0,mx=0,th=128;
+  for(let t=0;t<256;t++){wB+=hist[t];if(!wB)continue;const wF=n-wB;if(!wF)break;sB+=t*hist[t];
+    const v=wB*wF*((sB/wB)-(sum-sB)/wF)**2;if(v>mx){mx=v;th=t}}
+  const seen=new Uint8Array(n),st=new Int32Array(n);let best=null;
+  for(let i=0;i<n;i++){
+    if(seen[i]||g[i]<=th)continue;
+    let sp=0,size=0;st[sp++]=i;seen[i]=1;
+    let a=[1e9,0,0],b=[-1e9,0,0],cc=[-1e9,0,0],dd=[1e9,0,0];
+    while(sp){const p=st[--sp],px=p%w,py=(p/w)|0;size++;
+      const S=px+py,D=px-py;
+      if(S<a[0])a=[S,px,py];if(S>b[0])b=[S,px,py];if(D>cc[0])cc=[D,px,py];if(D<dd[0])dd=[D,px,py];
+      if(px>0&&!seen[p-1]&&g[p-1]>th){seen[p-1]=1;st[sp++]=p-1}
+      if(px<w-1&&!seen[p+1]&&g[p+1]>th){seen[p+1]=1;st[sp++]=p+1}
+      if(py>0&&!seen[p-w]&&g[p-w]>th){seen[p-w]=1;st[sp++]=p-w}
+      if(py<h-1&&!seen[p+w]&&g[p+w]>th){seen[p+w]=1;st[sp++]=p+w}}
+    if(!best||size>best.size)best={size,q:[a,cc,b,dd]};
+  }
+  if(!best||best.size<n*.15){const m=.06;return[[sw*m,sh*m],[sw*(1-m),sh*m],[sw*(1-m),sh*(1-m)],[sw*m,sh*(1-m)]]}
+  return best.q.map(p=>[(p[1]+.5)/s,(p[2]+.5)/s]);
+}
+
+function drawEd(){
+  const cv=$('#cv'),cw=document.documentElement.clientWidth-24;
+  k=Math.min(cw/sw,innerHeight*.66/sh);cv.width=Math.round(sw*k);cv.height=Math.round(sh*k);
+  const x=cv.getContext('2d');x.drawImage(src,0,0,cv.width,cv.height);
+  x.beginPath();quad.forEach((p,i)=>i?x.lineTo(p[0]*k,p[1]*k):x.moveTo(p[0]*k,p[1]*k));x.closePath();
+  x.fillStyle='rgba(10,108,255,.15)';x.fill();x.lineWidth=2;x.strokeStyle='#0a6cff';x.stroke();
+  quad.forEach(p=>{x.beginPath();x.arc(p[0]*k,p[1]*k,13,0,7);x.fillStyle='rgba(255,255,255,.6)';x.fill();x.lineWidth=3;x.strokeStyle='#0a6cff';x.stroke()});
+}
+const cvp=e=>{const r=$('#cv').getBoundingClientRect();return[(e.clientX-r.left)/r.width*sw,(e.clientY-r.top)/r.height*sh]};
+$('#cv').onpointerdown=e=>{const p=cvp(e);let bd=45/k;drag=-1;
+  quad.forEach((q,i)=>{const d=Math.hypot(q[0]-p[0],q[1]-p[1]);if(d<bd){bd=d;drag=i}});
+  if(drag>=0)$('#cv').setPointerCapture(e.pointerId)};
+$('#cv').onpointermove=e=>{if(drag<0)return;const p=cvp(e);
+  quad[drag]=[Math.max(0,Math.min(sw,p[0])),Math.max(0,Math.min(sh,p[1]))];drawEd()};
+$('#cv').onpointerup=()=>drag=-1;
+$('#retake').onclick=()=>show('home');$('#again').onclick=()=>show('home');
+$('#back').onclick=()=>{show('ed');drawEd()};
+$('#go').onclick=()=>{rot=0;setZoom('fit');show('pv');busy(()=>{warp();enh()})};
+$('#rot').onclick=()=>{rot=(rot+1)%4;busy(()=>{warp();enh()})};
+$('#inset').onchange=()=>busy(()=>{warp();enh()});
+$('#inset').oninput=e=>$('#iv').textContent=e.target.value;
+$('#white').onchange=$('#dark').onchange=$('#sharp').onchange=()=>busy(enh);
+
+function warp(){
+  const m=+$('#inset').value/100,q=[0,1,2,3].map(i=>quad[(i+rot)%4]);
+  const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+  const land=dist(q[0],q[1])+dist(q[3],q[2])>dist(q[0],q[3])+dist(q[1],q[2]);
+  W=land?2480:1754;H=land?1754:2480;
+  const[p0,p1,p2,p3]=q;
+  const dx1=p1[0]-p2[0],dx2=p3[0]-p2[0],dx3=p0[0]-p1[0]+p2[0]-p3[0];
+  const dy1=p1[1]-p2[1],dy2=p3[1]-p2[1],dy3=p0[1]-p1[1]+p2[1]-p3[1];
+  let g=0,h=0;const den=dx1*dy2-dy1*dx2;
+  if(Math.abs(dx3)>1e-9||Math.abs(dy3)>1e-9){g=(dx3*dy2-dy3*dx2)/den;h=(dx1*dy3-dy1*dx3)/den}
+  const a=p1[0]-p0[0]+g*p1[0],b=p3[0]-p0[0]+h*p3[0],c=p0[0];
+  const d=p1[1]-p0[1]+g*p1[1],e=p3[1]-p0[1]+h*p3[1],f=p0[1];
+  const sd=src.getContext('2d').getImageData(0,0,sw,sh).data;
+  raw=new Uint8ClampedArray(W*H*4);let o=0;
+  for(let y=0;y<H;y++){
+    const v=m+(1-2*m)*(y+.5)/H;
+    for(let x=0;x<W;x++){
+      const u=m+(1-2*m)*(x+.5)/W,t=g*u+h*v+1;
+      let X=(a*u+b*v+c)/t-.5,Y=(d*u+e*v+f)/t-.5;
+      X=X<0?0:X>sw-1.01?sw-1.01:X;Y=Y<0?0:Y>sh-1.01?sh-1.01:Y;
+      const xi=X|0,yi=Y|0,fx=X-xi,fy=Y-yi,i=(yi*sw+xi)*4,j=i+sw*4;
+      const w1=(1-fx)*(1-fy),w2=fx*(1-fy),w3=(1-fx)*fy,w4=fx*fy;
+      raw[o++]=sd[i]*w1+sd[i+4]*w2+sd[j]*w3+sd[j+4]*w4;
+      raw[o++]=sd[i+1]*w1+sd[i+5]*w2+sd[j+1]*w3+sd[j+5]*w4;
+      raw[o++]=sd[i+2]*w1+sd[i+6]*w2+sd[j+2]*w3+sd[j+6]*w4;
+      raw[o++]=255;
+    }
+  }
+  bgGrid();
+}
+
+function bgGrid(){
+  const B=64;gx=Math.ceil(W/B);gy=Math.ceil(H/B);
+  G=new Float32Array(gx*gy*3);const hist=new Uint16Array(256);
+  for(let by=0;by<gy;by++)for(let bx=0;bx<gx;bx++)for(let ch=0;ch<3;ch++){
+    hist.fill(0);let cnt=0;
+    for(let y=by*B;y<Math.min(H,by*B+B);y+=3)for(let x=bx*B;x<Math.min(W,bx*B+B);x+=3){hist[raw[(y*W+x)*4+ch]]++;cnt++}
+    let acc=0,t=0;for(;t<255;t++){acc+=hist[t];if(acc>=cnt*.9)break}
+    G[(by*gx+bx)*3+ch]=t;
+  }
+  G=filt(G,2,true);G=filt(G,1,false);G=filt(G,1,false);
+}
+function filt(S,r,isMax){
+  const T=new Float32Array(S.length),R=new Float32Array(S.length);
+  for(let y=0;y<gy;y++)for(let x=0;x<gx;x++)for(let c=0;c<3;c++){
+    let v=isMax?0:0,n=0;
+    for(let dx=-r;dx<=r;dx++){const xx=Math.min(gx-1,Math.max(0,x+dx)),s=S[(y*gx+xx)*3+c];v=isMax?Math.max(v,s):v+s;n++}
+    T[(y*gx+x)*3+c]=isMax?v:v/n}
+  for(let y=0;y<gy;y++)for(let x=0;x<gx;x++)for(let c=0;c<3;c++){
+    let v=0,n=0;
+    for(let dy=-r;dy<=r;dy++){const yy=Math.min(gy-1,Math.max(0,y+dy)),s=T[(yy*gx+x)*3+c];v=isMax?Math.max(v,s):v+s;n++}
+    R[(y*gx+x)*3+c]=isMax?v:v/n}
+  return R;
+}
+
+function sharpen(d,amt){
+  const n=W*H,L=new Uint8Array(n),T=new Uint8Array(n),B=new Uint8Array(n);
+  for(let i=0;i<n;i++)L[i]=(d[4*i]*77+d[4*i+1]*150+d[4*i+2]*29)>>8;
+  const r=Math.max(1,Math.round(W/900)),k=2*r+1;
+  for(let y=0;y<H;y++){const o=y*W;let s=0;
+    for(let x=-r;x<=r;x++)s+=L[o+Math.min(W-1,Math.max(0,x))];
+    for(let x=0;x<W;x++){T[o+x]=(s/k)|0;s+=L[o+Math.min(W-1,x+r+1)]-L[o+Math.max(0,x-r)]}}
+  const cs=new Int32Array(W);
+  for(let y=-r;y<=r;y++){const o=Math.min(H-1,Math.max(0,y))*W;for(let x=0;x<W;x++)cs[x]+=T[o+x]}
+  for(let y=0;y<H;y++){const o=y*W,a=Math.min(H-1,y+r+1)*W,b=Math.max(0,y-r)*W;
+    for(let x=0;x<W;x++){B[o+x]=(cs[x]/k)|0;cs[x]+=T[a+x]-T[b+x]}}
+  for(let i=0;i<n;i++){const df=L[i]-B[i];
+    if(df>2||df<-2){const t=df*amt,j=4*i;d[j]+=t;d[j+1]+=t;d[j+2]+=t}}
+}
+function enh(){
+  const B=64,wp=1-(+$('#white').value/100)*.3,gm=1+(+$('#dark').value/100)*1.4;
+  const lut=new Uint8Array(512);
+  for(let i=0;i<512;i++){const n=Math.min(1,(i/256)/wp);lut[i]=255*Math.pow(n,gm)}
+  const x0=new Int32Array(W),x1=new Int32Array(W),wx=new Float32Array(W);
+  for(let x=0;x<W;x++){let f=x/B-.5;f=Math.max(0,Math.min(gx-1,f));x0[x]=f|0;x1[x]=Math.min(gx-1,x0[x]+1);wx[x]=f-x0[x]}
+  const img=(IMG&&IMG.width===W&&IMG.height===H)?IMG:(IMG=new ImageData(W,H)),d=img.data;let o=0;
+  for(let y=0;y<H;y++){
+    let f=y/B-.5;f=Math.max(0,Math.min(gy-1,f));const y0=f|0,y1=Math.min(gy-1,y0+1),wy=f-y0;
+    for(let x=0;x<W;x++){
+      const a=(y0*gx+x0[x])*3,b=(y0*gx+x1[x])*3,c=(y1*gx+x0[x])*3,e=(y1*gx+x1[x])*3,u=wx[x];
+      let r=0,g=0,bl=0;
+      for(let ch=0;ch<3;ch++){
+        const top=G[a+ch]*(1-u)+G[b+ch]*u,bot=G[c+ch]*(1-u)+G[e+ch]*u;
+        let bg=top*(1-wy)+bot*wy;if(bg<40)bg=40;
+        const v=lut[Math.min(511,(raw[o+ch]/bg*256)|0)];
+        if(ch==0)r=v;else if(ch==1)g=v;else bl=v;
+      }
+      const L=.299*r+.587*g+.114*bl;
+      r=L+(r-L)*1.25;g=L+(g-L)*1.25;bl=L+(bl-L)*1.25;
+      d[o]=r;d[o+1]=g;d[o+2]=bl;d[o+3]=255;o+=4;
+    }
+  }
+  const sa=+$('#sharp').value;if(sa>0)sharpen(d,sa/100);
+  out.width=W;out.height=H;out.getContext('2d').putImageData(img,0,0);
+  const host=$('#host');if(out.parentNode!==host)host.appendChild(out);
+  $('#save').textContent='💾 JPEGで保存';jb=null;out.toBlob(x=>jb=x,'image/jpeg',.92);
+}
+
+let jb=null,DL=null;
+if(window.claude)claude.use('downloads').then(d=>DL=d).catch(()=>{});
+$('#save').onclick=()=>{const b=jb;if(!b)return;(async()=>{
+  const t=new Date(),z=n=>String(n).padStart(2,'0');
+  const name=`A4_${t.getFullYear()}${z(t.getMonth()+1)}${z(t.getDate())}_${z(t.getHours())}${z(t.getMinutes())}${z(t.getSeconds())}.jpg`;
+  const f=new File([b],name,{type:'image/jpeg'});
+  try{const u=URL.createObjectURL(b),a=document.createElement('a');a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);$('#save').textContent='✅ 保存しました（ダウンロードフォルダ）';return}catch(e){}
+  try{if(navigator.canShare&&navigator.canShare({files:[f]})){await navigator.share({files:[f]});return}}
+  catch(e){if(e.name==='AbortError')return}
+  $('#fin').src=URL.createObjectURL(b);$('#ov').hidden=false;
+})()};
+function setZoom(m){
+  const dpr=window.devicePixelRatio||1,h=$('#host');
+  out.style.cssText=m==='fit'?'height:100%;width:auto;margin:0 auto':'width:'+(W/dpr*m)+'px;height:auto;margin:0';
+  document.querySelectorAll('#zb button').forEach(b=>b.classList.toggle('pri',b.dataset.z===String(m)));
+  h.scrollLeft=(h.scrollWidth-h.clientWidth)/2;h.scrollTop=(h.scrollHeight-h.clientHeight)/2;
+}
+document.querySelectorAll('#zb button').forEach(b=>b.onclick=()=>setZoom(b.dataset.z==='fit'?'fit':+b.dataset.z));
+$('#cls').onclick=()=>$('#ov').hidden=true;
+</script></body></html>
